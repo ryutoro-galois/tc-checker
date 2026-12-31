@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>TC Condition Checker</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#eef1f1,#121516);--panel:light-dark(#fff,#1b1f20);--ink:light-dark(#14191a,#edf0ef);--line:light-dark(#849091,#677274);--soft:light-dark(#f2f5f5,#252a2c);--red:light-dark(#cf2a1b,#ff7566);--teal:light-dark(#08635e,#63d0c7);--on:light-dark(#fff,#0d201e)}
+*{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:20px;background:var(--bg);color:var(--ink);font:16px/1.7 "Hiragino Sans","Noto Sans JP","Yu Gothic UI",Meiryo,sans-serif}
+form{width:100%;max-width:380px;background:var(--panel);border-radius:24px;padding:32px 28px}
+h1{font-size:23px;line-height:1.35;letter-spacing:-.01em;margin:0 0 22px}
+label{display:block;font-size:14px;font-weight:600;margin-bottom:16px}
+input{font:inherit;width:100%;margin-top:4px;padding:11px 13px;border:1px solid var(--line);border-radius:10px;background:var(--soft);color:inherit}
+button{font:inherit;font-weight:700;width:100%;min-height:48px;margin-top:6px;border:0;border-radius:12px;background:var(--teal);color:var(--on);cursor:pointer}
+button:disabled{opacity:.6;cursor:progress}:focus-visible{outline:3px solid var(--red);outline-offset:3px}
+#msg{color:var(--red);font-weight:600;font-size:14px;margin:16px 0 0}#msg:empty{display:none}
+</style>
+</head>
+<body>
+<form id="form"><h1>TC Condition Checker</h1>
+<label for="user">ID<input id="user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+<label for="pass">パスワード<input id="pass" name="password" type="password" autocomplete="current-password" required></label>
+<button id="go">ログイン</button><p id="msg" role="alert"></p></form>
+<noscript>JavaScriptを有効にしてください。</noscript>
+<script type="module">
+// content.bin = salt(16) + iv(16) + 暗号文 + HMAC(32)。形式は protect.py と合わせる
+const ITERATIONS = 600000, KEEP = 'tc-key:' + location.pathname;
+const $ = id => document.getElementById(id), text = s => new TextEncoder().encode(s), S = globalThis.crypto?.subtle;
+const hmac = (raw, use) => S.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, [use]);
+let file;
+const content = () => file ??= fetch('content.bin', { cache: 'no-cache' }).then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); })
+  .then(b => new Uint8Array(b)).catch(() => { file = null; throw Error('ページを読み込めませんでした。通信状況を確認してください'); });
+
+async function masterKey(user, pass) {
+  const k = await S.importKey('raw', text(user + '\n' + pass), 'PBKDF2', false, ['deriveBits']);
+  return new Uint8Array(await S.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: (await content()).slice(0, 16), iterations: ITERATIONS }, k, 256));
+}
+async function unlock(master) {
+  const b = await content(), end = b.length - 32, m = await hmac(master, 'sign');
+  const [enc, mac] = await Promise.all(['encrypt', 'verify'].map(n => S.sign('HMAC', m, text(n))));
+  if (!await S.verify('HMAC', await hmac(mac, 'verify'), b.slice(end), b.slice(0, end))) return null;
+  const key = await S.importKey('raw', enc, 'AES-CBC', false, ['decrypt']);
+  const zip = await S.decrypt({ name: 'AES-CBC', iv: b.slice(16, 32) }, key, b.slice(32, end));
+  return new Response(new Blob([zip]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
+}
+function open(files) {
+  const type = { js: 'text/javascript', jpg: 'image/jpeg' };
+  window.ASSETS = {};
+  for (const [name, b64] of Object.entries(files.assets))
+    ASSETS[name] = URL.createObjectURL(new Blob([Uint8Array.from(atob(b64), c => c.charCodeAt(0))], { type: type[name.split('.').pop()] }));
+  document.open(); document.write(files.html); document.close();
+}
+const saved = sessionStorage.getItem(KEEP);
+if (!S) $('msg').textContent = 'この接続では開けません。https:// で始まるアドレスで開いてください';
+else if (saved) {  // 同じタブで再読み込みしたときは、入力し直さなくてよい
+  $('go').disabled = true;
+  try {
+    const files = await unlock(Uint8Array.from(atob(saved), c => c.charCodeAt(0)));
+    if (files) open(files); else sessionStorage.removeItem(KEEP);
+  } catch (e) { $('msg').textContent = e.message; }
+  if ($('go')) $('go').disabled = false;
+}
+$('form')?.addEventListener('submit', async e => {
+  e.preventDefault();
+  if (!S) return;
+  $('go').disabled = true; $('go').textContent = '確認しています'; $('msg').textContent = '';
+  try {
+    const master = await masterKey($('user').value.trim(), $('pass').value), files = await unlock(master);
+    if (files) { sessionStorage.setItem(KEEP, btoa(String.fromCharCode(...master))); return open(files); }
+    $('msg').textContent = 'IDかパスワードが違います'; $('pass').select();
+  } catch (e) { $('msg').textContent = e.message; }
+  $('go').disabled = false; $('go').textContent = 'ログイン';
+});
+</script>
+</body>
+</html>
